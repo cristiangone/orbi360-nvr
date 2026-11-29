@@ -362,6 +362,12 @@ for tool in respaldo restaurar; do
   install -m 755 "$SRC/orbi360/lxc/orbi360-$tool.sh" "/usr/local/bin/orbi360-$tool"
   ln -sf "/usr/local/bin/orbi360-$tool" "/usr/sbin/orbi360-$tool"
 done
+# Clave nueva para admin sin reiniciar (en vez de auth.reset_admin_password, que la
+# cambia en cada reinicio mientras siga en config.yml)
+printf '#!/bin/bash\ncd /opt/frigate && exec python3 -m frigate.orbi360.adminpassword "$@"\n' \
+  > /usr/local/bin/orbi360-clave-admin
+chmod 755 /usr/local/bin/orbi360-clave-admin
+ln -sf /usr/local/bin/orbi360-clave-admin /usr/sbin/orbi360-clave-admin
 
 # Variables de entorno de la imagen Docker
 DEFAULT_FFMPEG_VERSION="$(grep -oP 'ENV DEFAULT_FFMPEG_VERSION="\K[^"]+' "$DOCKER/Dockerfile")"
@@ -494,6 +500,16 @@ if "record" not in cfg:
     }
     changed = True
     print("config.yml: grabacion activada (7 dias)")
+
+# reset_admin_password olvidado en config.yml cambia la clave de admin en cada
+# reinicio (paso dos veces en el laboratorio, 2026-11): se usa orbi360-clave-admin
+auth = cfg.get("auth")
+if isinstance(auth, dict) and auth.get("reset_admin_password"):
+    del auth["reset_admin_password"]
+    if not auth:
+        del cfg["auth"]
+    changed = True
+    print("config.yml: quitado auth.reset_admin_password (para otra clave: orbi360-clave-admin)")
 
 if changed:
     with path.open("w") as f:

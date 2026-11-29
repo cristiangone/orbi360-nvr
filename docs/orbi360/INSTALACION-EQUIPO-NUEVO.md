@@ -106,6 +106,10 @@ el N150 y sin ellos la detección no arranca. Al final muestra
 grep -A2 -i password /dev/shm/logs/frigate/current
 ```
 
+Si se pierde la clave de `admin`, en el CT: `orbi360-clave-admin` (muestra una nueva
+una sola vez, sin reiniciar). No usar `auth.reset_admin_password` en config.yml: mientras
+siga ahí, la clave cambia en cada reinicio.
+
 Comprobar la GPU dentro del CT:
 
 ```bash

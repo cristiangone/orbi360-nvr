@@ -546,6 +546,73 @@ def assign_saved(name: str, mac: str) -> None:
     _with_saved_state(lambda state: assign(state, name, mac))
 
 
+def detect_path(cam: dict) -> str | None:
+    for item in ((cam.get("ffmpeg") or {}).get("inputs")) or []:
+        if "detect" in (item.get("roles") or []):
+            return item.get("path")
+    return None
+
+
+def stream_size(url: str, timeout: int = 12) -> tuple[int, int] | None:
+    """(width, height) of the video at url, or None when it serves no video now."""
+    ffprobe = _ffprobe()
+    if not ffprobe or not url:
+        return None
+    for key, value in _env_vars().items():
+        url = url.replace("{" + key + "}", value)
+    try:
+        result = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-rtsp_transport",
+                "tcp",
+                "-timeout",
+                "5000000",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=p=0",
+                url,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    parts = result.stdout.strip().split(",")
+    if len(parts) == 2 and all(p.isdigit() and int(p) > 0 for p in parts):
+        return int(parts[0]), int(parts[1])
+    return None
+
+
+def pin_detect_sizes(cfg: dict, size_of) -> list[str]:
+    """Write the real detect size of cameras that leave it automatic.
+
+    Frigate measures it on startup; a camera that is down then gets the default
+    1280x720 and, once back, every frame has the wrong size ("Unable to read
+    frames", 0 fps until a CT reboot clears /dev/shm; 2026-11-17 and 2026-12-06).
+    size_of(cam) returns (width, height) or None while the camera is down.
+    """
+    pinned = []
+    for name, cam in (cfg.get("cameras") or {}).items():
+        detect = cam.get("detect") or {}
+        if detect.get("width") and detect.get("height"):
+            continue
+        size = size_of(cam)
+        if not size:
+            continue
+        if "detect" not in cam or cam["detect"] is None:
+            cam["detect"] = {}
+        cam["detect"]["width"], cam["detect"]["height"] = size
+        pinned.append(f"{name} {size[0]}x{size[1]}")
+    return pinned
+
+
 def run(dry_run: bool = False) -> dict:
     """One scan: update state, fix moved cameras, notify. Serialized by a lock."""
     import fcntl  # Linux only; imported here so the logic stays testable elsewhere
@@ -567,7 +634,9 @@ def run(dry_run: bool = False) -> dict:
         moves, messages = locate(
             state, camera_hosts(cfg), scan_network(), int(time.time()), verify=verify
         )
-        if moves and not dry_run:
+        # before the moves: they restart go2rtc, which serves the detect streams
+        pinned = pin_detect_sizes(cfg, lambda cam: stream_size(detect_path(cam)))
+        if (moves or pinned) and not dry_run:
             backup = CONFIG_FILE.with_name(f"config.yml.bak-locator-{int(time.time())}")
             shutil.copy(CONFIG_FILE, backup)
             direct = apply_moves(cfg, moves)
@@ -575,6 +644,10 @@ def run(dry_run: bool = False) -> dict:
             with tmp.open("w") as f:
                 yaml.dump(cfg, f)
             tmp.replace(CONFIG_FILE)
+            if pinned:
+                # takes effect on the next NVR start, no restart needed now
+                logger.info("detect size pinned: %s", ", ".join(pinned))
+        if moves and not dry_run:
             logger.info("cameras moved: %s (backup %s)", moves, backup.name)
             _systemctl("restart", "orbi360-go2rtc.service")
             if direct:

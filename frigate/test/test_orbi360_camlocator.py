@@ -349,5 +349,51 @@ class TestApplyMoves(unittest.TestCase):
         )
 
 
+class TestPinDetectSizes(unittest.TestCase):
+    def cam(self, detect=None):
+        cam = {
+            "ffmpeg": {
+                "inputs": [
+                    {"path": "rtsp://127.0.0.1:8554/x", "roles": ["record"]},
+                    {"path": "rtsp://127.0.0.1:8554/x_sub", "roles": ["detect"]},
+                ]
+            }
+        }
+        if detect is not None:
+            cam["detect"] = detect
+        return cam
+
+    def test_pins_cameras_that_serve_video(self):
+        cfg = {"cameras": {"a": self.cam(), "b": self.cam({"enabled": True})}}
+        seen = []
+
+        def size_of(cam):
+            seen.append(camlocator.detect_path(cam))
+            return (704, 480)
+
+        pinned = camlocator.pin_detect_sizes(cfg, size_of)
+        self.assertEqual(pinned, ["a 704x480", "b 704x480"])
+        self.assertEqual(cfg["cameras"]["a"]["detect"], {"width": 704, "height": 480})
+        self.assertEqual(
+            cfg["cameras"]["b"]["detect"],
+            {"enabled": True, "width": 704, "height": 480},
+        )
+        self.assertEqual(seen, ["rtsp://127.0.0.1:8554/x_sub"] * 2)
+
+    def test_leaves_pinned_and_down_cameras_alone(self):
+        cfg = {
+            "cameras": {
+                "fixed": self.cam({"width": 640, "height": 720}),
+                "down": self.cam(),
+            }
+        }
+        pinned = camlocator.pin_detect_sizes(cfg, lambda cam: None)
+        self.assertEqual(pinned, [])
+        self.assertEqual(
+            cfg["cameras"]["fixed"]["detect"], {"width": 640, "height": 720}
+        )
+        self.assertNotIn("detect", cfg["cameras"]["down"])
+
+
 if __name__ == "__main__":
     unittest.main()
